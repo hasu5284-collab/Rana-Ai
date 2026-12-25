@@ -2,9 +2,12 @@ package com.ranaai.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -13,13 +16,23 @@ import android.graphics.Color
 import android.view.Gravity
 import android.view.ViewGroup
 import android.text.InputType
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import kotlin.concurrent.thread
 
 class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var messages: LinearLayout
     private lateinit var input: EditText
     private lateinit var scroll: ScrollView
+    private lateinit var sendButton: Button
     private var tts: TextToSpeech? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val history = mutableListOf<Pair<String, String>>()
+    private val prefs by lazy { getSharedPreferences("rana_settings", MODE_PRIVATE) }
+    private val serverUrl: String get() = prefs.getString("server_url", "") ?: ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +45,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(20, 24, 20, 16)
             setBackgroundColor(Color.rgb(10, 20, 40))
         }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val title = TextView(this).apply {
             text = "✦  Rana AI"
             textSize = 28f
@@ -39,6 +56,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             gravity = Gravity.CENTER
             setPadding(8, 12, 8, 18)
         }
+        val settings = Button(this).apply {
+            text = "⚙"
+            setOnClickListener { showServerSettings() }
+        }
+        titleRow.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleRow.addView(settings)
         val subtitle = TextView(this).apply {
             text = "আপনার ব্যক্তিগত AI সহকারী"
             textSize = 14f
@@ -66,18 +89,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(14, 10, 14, 10)
             setBackgroundColor(Color.rgb(35, 52, 78))
         }
-        val send = Button(this).apply { text = "পাঠান" }
+        sendButton = Button(this).apply { text = "পাঠান" }
         val mic = Button(this).apply { text = "🎙" }
         inputRow.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         inputRow.addView(mic)
-        inputRow.addView(send)
-        root.addView(title)
+        inputRow.addView(sendButton)
+        root.addView(titleRow)
         root.addView(subtitle)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(inputRow)
         setContentView(root)
-        addMessage("Rana AI", "আসসালামু আলাইকুম! আমি Rana AI। লিখে অথবা মাইক্রোফোন চেপে কথা বলুন।\n\nআপনি আমাকে সাধারণ প্রশ্ন করতে পারেন।")
-        send.setOnClickListener { submitText() }
+        addMessage("Rana AI", "আসসালামু আলাইকুম! আমি Rana AI। লিখে অথবা মাইক্রোফোন চেপে কথা বলুন।")
+        sendButton.setOnClickListener { submitText() }
         input.setOnEditorActionListener { _, _, _ -> submitText(); true }
         mic.setOnClickListener { startVoiceInput() }
     }
@@ -96,44 +119,87 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
 
-    private fun makeReply(original: String): String {
-        val q = original.lowercase(Locale.ROOT)
-            .replace(" ", "")
-            .replace("।", "")
-            .replace("?", "")
-            .replace("!", "")
-            .replace(".", "")
-
-        return when {
-            listOf("হ্যালো", "হালো", "হেলো", "হাই", "hello", "hi", "আসসালামু").any { q.contains(it) } ->
-                "ওয়ালাইকুম আসসালাম! 😊 কেমন আছেন? কী বিষয়ে সাহায্য লাগবে?"
-            listOf("তোমারনাম", "তোমাকিকলে", "নামকি", "তুমিকে", "whoareyou").any { q.contains(it) } ->
-                "আমার নাম Rana AI। আমি আপনার বাংলা ভাষার সহকারী।"
-            listOf("কিকরবো", "কিকরব", "কিকরবেতাহলে", "এখনকিকরবো").any { q.contains(it) } ->
-                "আপনি যে বিষয়ে সাহায্য চান, সেটি সহজ করে লিখুন। যেমন: হিসাব, পড়াশোনা, ফোনের সমস্যা, কাজ বা সাধারণ তথ্য।"
-            listOf("সাহায্য", "help", "কিপার", "কিকরতে").any { q.contains(it) } ->
-                "আমি সাধারণ প্রশ্নের উত্তর, সহজ হিসাব, বাংলা লেখা ও ফোনের সাধারণ সমস্যা বুঝতে সাহায্য করতে পারি। আপনার প্রশ্নটি লিখুন।"
-            listOf("ধন্যবাদ", "থ্যাংক", "thanks").any { q.contains(it) } ->
-                "আপনাকে স্বাগতম! আর কিছু জানতে চাইলে বলুন।"
-            listOf("সময়", "কয়টাবাজে", "time").any { q.contains(it) } ->
-                "বর্তমান সময় জানতে আপনার ফোনের ওপরের স্ট্যাটাস বার বা Clock অ্যাপ দেখুন।"
-            listOf("যোগ", "বিয়োগ", "গুণ", "ভাগ", "হিসাব", "ক্যালকুলেটর").any { q.contains(it) } ->
-                "হিসাবটি সংখ্যাসহ লিখুন। যেমন: ১২৫০ টাকা ৫ জনে ভাগ করলে কত?"
-            listOf("তুমি কি", "পারবে").any { q.contains(it) } ->
-                "আমি এই অ্যাপের মধ্যে থাকা সাধারণ সহায়তাগুলো দিতে পারি। তবে এখনো ইন্টারনেটভিত্তিক পূর্ণ AI-এর সঙ্গে যুক্ত নই।"
-            else ->
-                "আপনার প্রশ্নটি পেয়েছি: “$original”। এই বিনামূল্যের সংস্করণে আমার উত্তর দেওয়ার ক্ষমতা সীমিত, কারণ এখনো কোনো AI সার্ভারের সঙ্গে সংযোগ নেই। প্রশ্নটি আরেকটু সহজ করে বা বিস্তারিত লিখে দেখুন।"
+    private fun showServerSettings() {
+        val field = EditText(this).apply {
+            hint = "https://your-project.pages.dev"
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(serverUrl)
         }
+        AlertDialog.Builder(this)
+            .setTitle("Rana AI সার্ভার সংযোগ")
+            .setMessage("Cloudflare Pages সাইটের ঠিকানা দিন। ঠিকানাটি https:// দিয়ে শুরু হতে হবে।")
+            .setView(field)
+            .setPositiveButton("সংরক্ষণ") { _, _ ->
+                val value = field.text.toString().trim().trimEnd('/')
+                if (value.startsWith("https://") && !value.contains(" ")) {
+                    prefs.edit().putString("server_url", value).apply()
+                    addMessage("Rana AI", "সার্ভার ঠিকানা সংরক্ষণ হয়েছে। এখন একটি প্রশ্ন পাঠিয়ে পরীক্ষা করুন।")
+                } else {
+                    addMessage("Rana AI", "সঠিক HTTPS সার্ভার ঠিকানা দিন।")
+                }
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
     }
 
     private fun submitText() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
+        if (serverUrl.isBlank()) {
+            showServerSettings()
+            addMessage("Rana AI", "AI চালাতে Cloudflare Pages সার্ভারের ঠিকানা একবার সেট করতে হবে।")
+            return
+        }
         input.setText("")
         addMessage("আপনি", text)
-        val reply = makeReply(text)
-        addMessage("Rana AI", reply)
-        tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "rana_reply")
+        sendButton.isEnabled = false
+        addMessage("Rana AI", "উত্তর তৈরি হচ্ছে…")
+        val loadingIndex = messages.childCount - 1
+
+        thread {
+            var reply: String
+            try {
+                val url = URL("$serverUrl/api/chat")
+                val connection = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                }
+                val payload = JSONObject().apply {
+                    put("message", text)
+                    val items = JSONArray()
+                    history.takeLast(12).forEach { (role, content) ->
+                        items.put(JSONObject().put("role", role).put("text", content))
+                    }
+                    put("history", items)
+                }
+                connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "{}"
+                val result = JSONObject(body)
+                if (code in 200..299) {
+                    reply = result.optString("answer", "উত্তর পাওয়া যায়নি।")
+                    history.add("user" to text)
+                    history.add("model" to reply)
+                    while (history.size > 12) history.removeAt(0)
+                } else {
+                    reply = result.optString("error", "সার্ভার থেকে উত্তর পাওয়া যায়নি (HTTP $code)।")
+                }
+                connection.disconnect()
+            } catch (_: Exception) {
+                reply = "ইন্টারনেট বা সার্ভারের সঙ্গে সংযোগ হচ্ছে না। নেটওয়ার্ক ও সার্ভার ঠিকানা পরীক্ষা করুন।"
+            }
+            mainHandler.post {
+                if (loadingIndex < messages.childCount) messages.removeViewAt(loadingIndex)
+                addMessage("Rana AI", reply)
+                tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "rana_reply")
+                sendButton.isEnabled = true
+            }
+        }
     }
 
     private fun startVoiceInput() {
